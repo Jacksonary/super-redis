@@ -195,7 +195,7 @@ export default function App() {
         <AntApp>
           <AntdAppBridge />
           <Layout
-            style={{ minHeight: "100vh" }}
+            style={{ height: "100vh" }}
           onContextMenu={(e) => {
             const tag = (e.target as HTMLElement)?.tagName;
             if (tag !== "INPUT" && tag !== "TEXTAREA") e.preventDefault();
@@ -294,8 +294,8 @@ export default function App() {
             />
           </div>
 
-          <div ref={contentRef} style={{ marginLeft: collapsed ? 48 : sidebarWidth }}>
-            <Content style={{ background: contentBg, minHeight: "100vh" }}>
+          <div ref={contentRef} style={{ marginLeft: collapsed ? 48 : sidebarWidth, height: "100%" }}>
+            <Content style={{ background: contentBg, height: "100%", minHeight: 0 }}>
               {selected ? (
                 <Workspace
                   key={`${selected.connectionId}-${selected.db}`}
@@ -307,7 +307,7 @@ export default function App() {
                   onDbChange={(db) => changeDb(selected.connectionId, db)}
                 />
               ) : (
-                <div className="empty-state-wrap" style={{ height: "100vh", justifyContent: "center" }}>
+                <div className="empty-state-wrap" style={{ height: "100%", justifyContent: "center" }}>
                   <span className="empty-state-logo" style={{ color: "var(--logo-mark)" }}>
                     <LogoMark size={110} />
                   </span>

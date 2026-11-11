@@ -1,8 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 
-/** Measure a flex-growing container so an antd Table can fill it (the app's
- * panels are resizable, so a hardcoded `calc(100vh - Npx)` scroll offset does
- * not match the available height). */
 /** Connection color: keep the preset as-is on light, nudge very-dark presets
  * lighter on dark so they stay legible. Shared so the sidebar rows, the group
  * bars, and the collapsed rail use the SAME tuned color. */
@@ -24,44 +21,104 @@ export function tuneConnectionColor(hex: string | null | undefined, isDark: bool
   return `#${((lr << 16) | (lg << 8) | lb).toString(16).padStart(6, "0")}`;
 }
 
+/** Measure a flex-growing container (e.g. the key browser list area) so it can
+ * fill the available height. The app's panels are resizable, so any hardcoded
+ * `calc(100vh - Npx)` would not match the real height. */
 export function useContainerHeight<T extends HTMLElement = HTMLDivElement>() {
-  const ref = useRef<T>(null);
-  const [h, setH] = useState(200);
+  const [el, setEl] = useState<T | null>(null);
+  const [h, setH] = useState(0);
+  // A callback ref (not an object ref) so the effect re-runs if the node is
+  // replaced — a plain ref is captured once and silently keeps observing the
+  // old, detached element.
+  const ref = useCallback((node: T | null) => setEl(node), []);
   useLayoutEffect(() => {
-    const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setH(el.clientHeight));
+    const measure = () => setH(el.clientHeight);
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setH(el.clientHeight);
     return () => ro.disconnect();
-  }, []);
+  }, [el]);
   return [ref, h] as const;
 }
 
 /** Measure the container so an antd Table's scroll body fits without clipping
- * the last row. Unlike the raw container height, this subtracts the table HEADER
- * and PAGINATION heights, because `scroll.y` constrains ONLY the body — if you
- * pass the full container height, the extra header+pagination push the last row
- * past the bottom edge and it gets cut in half. */
+ * the last row. `scroll.y` constrains ONLY the table body, so this subtracts
+ * the container's padding plus the table HEADER and PAGINATION (including the
+ * pagination's margins). It also watches the header and pagination directly:
+ * the pagination only mounts once the table knows its total, and a resized
+ * column can make the header wrap — neither changes the container's size, so
+ * observing the container alone would miss both. */
 export function useTableBodyHeight<T extends HTMLElement = HTMLDivElement>() {
-  const ref = useRef<T>(null);
-  const [bodyH, setBodyH] = useState(200);
+  const [el, setEl] = useState<T | null>(null);
+  const [bodyH, setBodyH] = useState(0);
+  const ref = useCallback((node: T | null) => setEl(node), []);
+
   useLayoutEffect(() => {
-    const el = ref.current;
     if (!el) return;
-    const compute = () => {
-      const wrapper = el.querySelector(".ant-table-wrapper") as HTMLElement | null;
+    const node = el;
+
+    let observedHeader: Element | null = null;
+    let observedPagination: Element | null = null;
+    const ro = new ResizeObserver(() => compute());
+
+    function compute() {
+      const wrapper = node.querySelector(".ant-table-wrapper") as HTMLElement | null;
       const header = wrapper?.querySelector(".ant-table-thead") as HTMLElement | null;
-      const pagination = el.querySelector(".ant-pagination") as HTMLElement | null;
+      const pagination = node.querySelector(".ant-pagination") as HTMLElement | null;
+      const style = getComputedStyle(node);
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
       const headerH = header?.offsetHeight ?? 0;
-      const paginationH = pagination?.offsetHeight ?? 0;
-      setBodyH(Math.max(60, el.clientHeight - headerH - paginationH));
-    };
+      let paginationH = 0;
+      if (pagination) {
+        const pStyle = getComputedStyle(pagination);
+        // offsetHeight excludes margins; antd puts a vertical margin on the
+        // pagination, so it must be subtracted too or the last row is clipped.
+        paginationH =
+          pagination.offsetHeight +
+          (parseFloat(pStyle.marginTop) || 0) +
+          (parseFloat(pStyle.marginBottom) || 0);
+      }
+      setBodyH(Math.max(0, node.clientHeight - padY - headerH - paginationH));
+    }
+
+    function observeParts() {
+      const wrapper = node.querySelector(".ant-table-wrapper");
+      const header = (wrapper?.querySelector(".ant-table-thead") as Element | null) ?? null;
+      const pagination = (node.querySelector(".ant-pagination") as Element | null) ?? null;
+      // Only re-register when the part itself changed — re-observing on every
+      // table DOM mutation would make ResizeObserver deliver an initial callback
+      // each time and force a synchronous layout.
+      if (header !== observedHeader) {
+        if (observedHeader) ro.unobserve(observedHeader);
+        if (header) ro.observe(header);
+        observedHeader = header;
+      }
+      if (pagination !== observedPagination) {
+        if (observedPagination) ro.unobserve(observedPagination);
+        if (pagination) ro.observe(pagination);
+        observedPagination = pagination;
+      }
+    }
+
+    // The container itself shrinks/grows with the resizable panels and the
+    // window; without this the body height goes stale on any vertical resize.
+    ro.observe(node);
     compute();
-    const ro = new ResizeObserver(compute);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    observeParts();
+
+    const mo = new MutationObserver(() => {
+      observeParts();
+      compute();
+    });
+    mo.observe(node, { childList: true, subtree: true });
+
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [el]);
+
   return [ref, bodyH] as const;
 }
 

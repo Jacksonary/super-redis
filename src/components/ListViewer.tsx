@@ -4,6 +4,7 @@ import { SearchOutlined, EditOutlined, DeleteOutlined } from "@ant-design/icons"
 import { message, modal } from "../antd-app";
 import type { SelectedTarget } from "../types";
 import { api } from "../api";
+import { useTableBodyHeight } from "../utils";
 import { TruncatedText } from "./TruncatedText";
 
 interface Props {
@@ -17,6 +18,7 @@ const PAGE = 200;
 
 export function ListViewer({ target, currentKey, refreshSignal, readonly = false }: Props) {
   const { connectionId: connId, db } = target;
+  const [fillRef, bodyH] = useTableBodyHeight();
   const [items, setItems] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -128,6 +130,9 @@ export function ListViewer({ target, currentKey, refreshSignal, readonly = false
           onPressEnter={() => doSearch(search)}
         />
       </div>
+      {/* The custom Prev/Next footer below is NOT wrapped: it is not an
+          `.ant-pagination`, so the measuring hook would not subtract it. */}
+      <div ref={fillRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Table<string>
         size="small"
         rowKey={(v, i) => `${i}`}
@@ -156,12 +161,14 @@ export function ListViewer({ target, currentKey, refreshSignal, readonly = false
         dataSource={items}
         loading={loading}
         pagination={false}
-        scroll={{ y: "calc(100vh - 360px)" }}
+        scroll={{ y: bodyH }}
+        style={{ height: "100%" }}
         onRow={(_, i) => ({
           style: searchIdx !== null && page * PAGE + (i ?? 0) === searchIdx ? { background: "rgba(22,119,255,0.18)" } : {},
         })}
       />
-      <Space style={{ justifyContent: "flex-end" }}>
+      </div>
+      <Space style={{ justifyContent: "flex-end", flexShrink: 0 }}>
         <span style={{ fontSize: 12, opacity: 0.6 }}>Total {total} items, page {page + 1}</span>
         <Button size="small" disabled={page === 0} onClick={() => { setPage((p) => p - 1); load(page - 1); }}>Prev</Button>
         <Button size="small" disabled={(page + 1) * PAGE >= total} onClick={() => { setPage((p) => p + 1); load(page + 1); }}>Next</Button>

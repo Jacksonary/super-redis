@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
-import { Table, TableColumnsType, Tree, Input, Button, Space, Tooltip, Modal, Form, Input as InputField, Select, Segmented, Dropdown, Row, Col, InputNumber, theme } from "antd";
+import { useCallback, useEffect, useMemo, useRef, useState, memo, type CSSProperties } from "react";
+import { Table, TableColumnsType, Tree, Input, Button, Space, Tooltip, Modal, Form, Input as InputField, Select, Segmented, Dropdown, Row, Col, InputNumber, Spin, theme } from "antd";
 import { message, modal } from "../antd-app";
 import { PlusOutlined, FolderOutlined, FolderOpenOutlined, UnorderedListOutlined, ApartmentOutlined, CopyOutlined, EditOutlined, HistoryOutlined, DeleteOutlined, DownOutlined } from "@ant-design/icons";
 import type { SelectedTarget } from "../types";
 import { api } from "../api";
-import { groupKeys, type KeyTreeNode } from "../utils";
+import { groupKeys, useContainerHeight, type KeyTreeNode } from "../utils";
 import { TruncatedText } from "./TruncatedText";
 
 interface Props {
@@ -77,6 +77,9 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
   const reqSeqRef = useRef(0);
   const searchIdRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // A failed first load currently looks like an empty keyspace ("0 keys ·
+  // complete"); keep the error so the status line can tell them apart.
+  const [error, setError] = useState<string | null>(null);
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [activeFolder, setActiveFolder] = useState<string | null>(null);
@@ -85,17 +88,10 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
 
   // Measure the list/tree area so it fills the available height adaptively
-  // (instead of a hardcoded calc that can overflow or leave a gap).
-  const fillRef = useRef<HTMLDivElement>(null);
-  const [fillH, setFillH] = useState(400);
-  useLayoutEffect(() => {
-    const el = fillRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setFillH(el.clientHeight));
-    ro.observe(el);
-    setFillH(el.clientHeight);
-    return () => ro.disconnect();
-  }, []);
+  // (instead of a hardcoded calc that can overflow or leave a gap). Do NOT add
+  // a floor: if the area is 30px, rendering 60px would paint over the status
+  // line below it.
+  const [fillRef, fillH] = useContainerHeight<HTMLDivElement>();
 
   const [newOpen, setNewOpen] = useState(false);
   const [newKeyType, setNewKeyType] = useState("string");
@@ -131,6 +127,7 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
   // searches (SCAN never reports how much it walked), hence the "~".
   const scanStatus = useMemo(() => {
     if (loading) return "scanning…";
+    if (error) return `load failed — ${error}`;
     if (exactHit) return keys.length ? "exact match · 1 key" : `no such key in DB${db}`;
     if (pattern) {
       return complete
@@ -140,7 +137,7 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
     return complete
       ? `${keys.length} keys · complete`
       : `${keys.length} keys loaded — more available`;
-  }, [loading, exactHit, keys.length, pattern, complete, scanned, db]);
+  }, [loading, error, exactHit, keys.length, pattern, complete, scanned, db]);
 
   const load = useCallback(
     async (p: string, c: number, reset: boolean) => {
@@ -165,8 +162,12 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
         setComplete(res.complete);
         setScanned(res.scanned);
         setExactHit(res.exact);
+        setError(null);
       } catch (e) {
-        if (seq === reqSeqRef.current) message.error(String(e));
+        if (seq === reqSeqRef.current) {
+          setError(String(e));
+          message.error(String(e));
+        }
       } finally {
         if (seq === reqSeqRef.current) setLoading(false);
       }
@@ -180,6 +181,7 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
     setComplete(true);
     setScanned(0);
     setExactHit(false);
+    setError(null);
     setPattern("");
     setSelectedRowKeys([]);
     setActiveKey(null);
@@ -487,6 +489,13 @@ export function KeyBrowser({ target, delimiter, onSelectKey, reloadSignal, reado
               }
             }}
           />
+          {/* The tree has no built-in empty/loading UI, so scanning and empty
+              results used to look like a rendering failure. */}
+          {treeData.length === 0 && (
+            <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", color: token.colorTextTertiary, fontSize: 12 }}>
+              {loading ? <Spin size="small" /> : error ? "Failed to load keys" : "No keys"}
+            </div>
+          )}
         </div>
       </div>
 
@@ -613,7 +622,30 @@ const FlatKeyTable = memo(function FlatKeyTable({
   );
 });
 
+// Bounded height for the repeatable rows in the New Key dialog. Without it,
+// every added field/member grows the modal past the window with no way to
+// scroll — the rows themselves scroll instead.
+const ROWS_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  maxHeight: "min(280px, 40vh)",
+  overflowY: "auto",
+  paddingRight: 4,
+};
+
 function NewKeyForm({ form, type }: { form: ReturnType<typeof Form.useForm>[0]; type: string }) {
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const addRow = (add: () => void) => {
+    add();
+    // The new blank row is appended at the bottom of the scroll area; pull it
+    // into view so the user can type immediately.
+    requestAnimationFrame(() => {
+      const el = rowsRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  };
+
   return (
     <Form form={form} layout="vertical" size="small" preserve={false}>
       <Row gutter={12}>
@@ -656,18 +688,20 @@ function NewKeyForm({ form, type }: { form: ReturnType<typeof Form.useForm>[0]; 
           {(fields, { add, remove }) => (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <span style={{ fontSize: 12, color: "#999" }}>Field / value pairs</span>
-              {fields.map((f) => (
-                <div key={f.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Form.Item {...f} name={[f.name, "field"]} noStyle>
-                    <InputField placeholder="field" style={{ width: 180 }} />
-                  </Form.Item>
-                  <Form.Item {...f} name={[f.name, "value"]} noStyle>
-                    <InputField placeholder="value" style={{ flex: 1, minWidth: 0 }} />
-                  </Form.Item>
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
-                </div>
-              ))}
-              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => add()}>
+              <div ref={rowsRef} style={ROWS_STYLE}>
+                {fields.map((f) => (
+                  <div key={f.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Form.Item {...f} name={[f.name, "field"]} noStyle>
+                      <InputField placeholder="field" style={{ width: 180 }} />
+                    </Form.Item>
+                    <Form.Item {...f} name={[f.name, "value"]} noStyle>
+                      <InputField placeholder="value" style={{ flex: 1, minWidth: 0 }} />
+                    </Form.Item>
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
+                  </div>
+                ))}
+              </div>
+              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => addRow(add)}>
                 Add field
               </Button>
             </div>
@@ -680,18 +714,20 @@ function NewKeyForm({ form, type }: { form: ReturnType<typeof Form.useForm>[0]; 
           {(fields, { add, remove }) => (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <span style={{ fontSize: 12, color: "#999" }}>Score / member pairs</span>
-              {fields.map((f) => (
-                <div key={f.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Form.Item {...f} name={[f.name, "score"]} noStyle initialValue={0}>
-                    <InputNumber controls={false} keyboard={false} placeholder="score" style={{ width: 100 }} />
-                  </Form.Item>
-                  <Form.Item {...f} name={[f.name, "member"]} noStyle>
-                    <InputField placeholder="member" style={{ flex: 1, minWidth: 0 }} />
-                  </Form.Item>
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
-                </div>
-              ))}
-              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => add()}>
+              <div ref={rowsRef} style={ROWS_STYLE}>
+                {fields.map((f) => (
+                  <div key={f.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Form.Item {...f} name={[f.name, "score"]} noStyle initialValue={0}>
+                      <InputNumber controls={false} keyboard={false} placeholder="score" style={{ width: 100 }} />
+                    </Form.Item>
+                    <Form.Item {...f} name={[f.name, "member"]} noStyle>
+                      <InputField placeholder="member" style={{ flex: 1, minWidth: 0 }} />
+                    </Form.Item>
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
+                  </div>
+                ))}
+              </div>
+              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => addRow(add)}>
                 Add member
               </Button>
             </div>
@@ -704,15 +740,17 @@ function NewKeyForm({ form, type }: { form: ReturnType<typeof Form.useForm>[0]; 
           {(fields, { add, remove }) => (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <span style={{ fontSize: 12, color: "#999" }}>{type === "set" ? "Members" : "Items"}</span>
-              {fields.map((f) => (
-                <div key={f.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Form.Item {...f} name={[f.name, "value"]} noStyle>
-                    <InputField placeholder="value" style={{ flex: 1, minWidth: 0 }} />
-                  </Form.Item>
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
-                </div>
-              ))}
-              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => add()}>
+              <div ref={rowsRef} style={ROWS_STYLE}>
+                {fields.map((f) => (
+                  <div key={f.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Form.Item {...f} name={[f.name, "value"]} noStyle>
+                      <InputField placeholder="value" style={{ flex: 1, minWidth: 0 }} />
+                    </Form.Item>
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
+                  </div>
+                ))}
+              </div>
+              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => addRow(add)}>
                 {type === "set" ? "Add member" : "Add value"}
               </Button>
             </div>

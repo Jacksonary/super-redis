@@ -75,7 +75,15 @@ export function ValuePanel({ target, currentKey, readonly = false, onDelete, onM
     }
   };
 
-  if (loading) return <Spin style={{ margin: 40 }} />;
+  if (loading) {
+    // Fill the panel so switching keys does not collapse the right side to a
+    // small spinner in the top-left corner.
+    return (
+      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <Spin />
+      </div>
+    );
+  }
 
   const refresh = () => {
     // Do NOT set `loading` here — that state drives the full-panel <Spin> on first
@@ -165,7 +173,10 @@ export function ValuePanel({ target, currentKey, readonly = false, onDelete, onM
 
   return (
     <Dropdown menu={contextMenu} trigger={["contextMenu"]}>
-      <div className="mono" style={{ padding: 12, height: "100%", overflow: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+      {/* Only the inner table/text area scrolls vertically. Keep horizontal
+          overflow reachable (narrow panels clip the header actions otherwise)
+          while suppressing the second vertical scrollbar. */}
+      <div className="mono" style={{ padding: 12, height: "100%", minHeight: 0, overflowX: "auto", overflowY: "hidden", display: "flex", flexDirection: "column", gap: 12 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         {/* Key takes the flexible remainder; Type/TTL size to their content. */}
         <span style={{ fontSize: 12, color: "inherit", flexShrink: 0 }}>Key:</span>

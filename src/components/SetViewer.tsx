@@ -4,6 +4,7 @@ import { SearchOutlined, EditOutlined, DeleteOutlined } from "@ant-design/icons"
 import { message, modal } from "../antd-app";
 import type { SelectedTarget } from "../types";
 import { api } from "../api";
+import { useTableBodyHeight } from "../utils";
 import { TruncatedText } from "./TruncatedText";
 
 interface Props {
@@ -17,6 +18,7 @@ const PAGE = 300;
 
 export function SetViewer({ target, currentKey, refreshSignal, readonly = false }: Props) {
   const { connectionId: connId, db } = target;
+  const [fillRef, bodyH] = useTableBodyHeight();
   const [members, setMembers] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<number>(0);
@@ -132,6 +134,7 @@ export function SetViewer({ target, currentKey, refreshSignal, readonly = false 
           onPressEnter={() => doSearch(search)}
         />
       </div>
+      <div ref={fillRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Table<string>
         size="small"
         rowKey={(v) => v}
@@ -156,8 +159,10 @@ export function SetViewer({ target, currentKey, refreshSignal, readonly = false 
         dataSource={members}
         loading={loading}
         pagination={false}
-        scroll={{ y: "calc(100vh - 360px)" }}
+        scroll={{ y: bodyH }}
+        style={{ height: "100%" }}
       />
+      </div>
       <Modal
         className="modal-title-divider"
         open={renameTarget !== null}

@@ -4,6 +4,7 @@ import { message, modal } from "../antd-app";
 import { DeleteOutlined } from "@ant-design/icons";
 import type { SelectedTarget, StreamEntry } from "../types";
 import { api } from "../api";
+import { useTableBodyHeight } from "../utils";
 import { TruncatedText } from "./TruncatedText";
 
 interface Props {
@@ -15,6 +16,7 @@ interface Props {
 
 export function StreamViewer({ target, currentKey, refreshSignal, readonly = false }: Props) {
   const { connectionId: connId, db } = target;
+  const [fillRef, bodyH] = useTableBodyHeight();
   const { token } = theme.useToken();
   const [entries, setEntries] = useState<StreamEntry[]>([]);
   const [groups, setGroups] = useState<{ name: string; consumers: number; pending: number; last_delivered_id: string }[]>([]);
@@ -107,6 +109,9 @@ export function StreamViewer({ target, currentKey, refreshSignal, readonly = fal
           })}
         </Space>
       )}
+      {/* The consumer-group row above wraps, so it stays outside the measured
+          container and flex gives the table whatever height is left. */}
+      <div ref={fillRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Table<StreamEntry>
         size="small"
         rowKey="id"
@@ -131,8 +136,10 @@ export function StreamViewer({ target, currentKey, refreshSignal, readonly = fal
         dataSource={entries}
         loading={loading}
         pagination={false}
-        scroll={{ y: "calc(100vh - 360px)" }}
+        scroll={{ y: bodyH }}
+        style={{ height: "100%" }}
       />
+      </div>
 
       <Modal className="modal-title-divider" open={addOpen} title="Add entry" okText="OK" cancelText="Cancel" onOk={addEntry} onCancel={() => setAddOpen(false)}>
         <Input.TextArea

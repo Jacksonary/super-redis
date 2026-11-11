@@ -25,7 +25,7 @@ export function TaskPanel({ tasks, onDismiss }: Props) {
 
   const active = tasks.filter((t) => t.status === "running");
   const content = (
-    <div style={{ width: 320 }}>
+    <div style={{ width: 320, maxHeight: 360, overflowY: "auto" }}>
       <List
         size="small"
         dataSource={tasks}
@@ -66,7 +66,9 @@ export function TaskPanel({ tasks, onDismiss }: Props) {
         style={{
           position: "fixed",
           right: 18,
-          bottom: 56, // clear the 40px bottom terminal/monitor tab band
+          // Clear the bottom tab band; Workspace publishes the open panel's
+          // height so the button stays above the panel instead of covering it.
+          bottom: "calc(var(--bottom-panel-h, 40px) + 16px)",
           zIndex: 1000,
           cursor: "pointer",
         }}

@@ -20,6 +20,9 @@ export function CommandStatsPanel({ target }: { target: SelectedTarget }) {
   const [latency, setLatency] = useState<Latency[]>([]);
   const [loading, setLoading] = useState(false);
   const [fillRef, bodyH] = useTableBodyHeight();
+  // The latency block shares the panel with the main table, so it must follow
+  // the (resizable) panel height too — not a hardcoded 200px.
+  const [latencyRef, latencyH] = useTableBodyHeight();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -74,7 +77,7 @@ export function CommandStatsPanel({ target }: { target: SelectedTarget }) {
   const columns = useResizableColumns(baseColumns);
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
+    <div style={{ height: "100%", display: "flex", flexDirection: "column", gap: 12, padding: 12, overflow: "hidden" }}>
       <div ref={fillRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Table<CmdStat>
         size="small"
@@ -90,21 +93,24 @@ export function CommandStatsPanel({ target }: { target: SelectedTarget }) {
       </div>
 
       {latency.length > 0 && (
-        <>
-          <Text strong style={{ fontSize: 12 }}>Latency (LATENCY LATEST)</Text>
-          <Table<Latency>
-            size="small"
-            rowKey="command"
-            dataSource={latency}
-            pagination={false}
-            scroll={{ y: 200 }}
-            columns={[
-              { title: "Command", dataIndex: "command", render: (c: string) => <span className="mono" style={{ fontSize: 12 }}>{c}</span> },
-              { title: "Latest (ms)", dataIndex: "latest", width: 120, align: "right", render: (v: number) => <span className="mono" style={{ fontSize: 12 }}>{(v / 1000).toFixed(1)}</span> },
-              { title: "Max (ms)", dataIndex: "max", width: 120, align: "right", render: (v: number) => <span className="mono" style={{ fontSize: 12, color: v >= 100000 ? token.colorError : token.colorWarning }}>{(v / 1000).toFixed(1)}</span> },
-            ]}
-          />
-        </>
+        <div style={{ flex: "0 1 240px", minHeight: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+          <Text strong style={{ fontSize: 12, flexShrink: 0 }}>Latency (LATENCY LATEST)</Text>
+          <div ref={latencyRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
+            <Table<Latency>
+              size="small"
+              rowKey="command"
+              dataSource={latency}
+              pagination={false}
+              scroll={{ y: latencyH }}
+              style={{ height: "100%" }}
+              columns={[
+                { title: "Command", dataIndex: "command", render: (c: string) => <span className="mono" style={{ fontSize: 12 }}>{c}</span> },
+                { title: "Latest (ms)", dataIndex: "latest", width: 120, align: "right", render: (v: number) => <span className="mono" style={{ fontSize: 12 }}>{(v / 1000).toFixed(1)}</span> },
+                { title: "Max (ms)", dataIndex: "max", width: 120, align: "right", render: (v: number) => <span className="mono" style={{ fontSize: 12, color: v >= 100000 ? token.colorError : token.colorWarning }}>{(v / 1000).toFixed(1)}</span> },
+              ]}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

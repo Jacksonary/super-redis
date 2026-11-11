@@ -4,6 +4,7 @@ import { SearchOutlined, EditOutlined, DeleteOutlined } from "@ant-design/icons"
 import { message, modal } from "../antd-app";
 import type { HashField, SelectedTarget } from "../types";
 import { api } from "../api";
+import { useTableBodyHeight } from "../utils";
 import { TruncatedText } from "./TruncatedText";
 
 interface Props {
@@ -17,6 +18,7 @@ const PAGE = 300;
 
 export function HashViewer({ target, currentKey, refreshSignal, readonly = false }: Props) {
   const { connectionId: connId, db } = target;
+  const [fillRef, bodyH] = useTableBodyHeight();
   const [fields, setFields] = useState<HashField[]>([]);
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<number>(0);
@@ -124,6 +126,7 @@ export function HashViewer({ target, currentKey, refreshSignal, readonly = false
           onPressEnter={() => doSearch(search)}
         />
       </div>
+      <div ref={fillRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Table<HashField>
         size="small"
         rowKey="field"
@@ -149,8 +152,10 @@ export function HashViewer({ target, currentKey, refreshSignal, readonly = false
         dataSource={fields}
         loading={loading}
         pagination={false}
-        scroll={{ y: "calc(100vh - 340px)" }}
+        scroll={{ y: bodyH }}
+        style={{ height: "100%" }}
       />
+      </div>
 
       <Modal className="modal-title-divider" open={addOpen} title="Add field" okText="OK" cancelText="Cancel" onOk={doAdd} onCancel={() => setAddOpen(false)}>
         <Space direction="vertical" style={{ width: "100%" }}>

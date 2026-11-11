@@ -38,6 +38,31 @@ export function Workspace({ target, connectionName, readonly, delimiter, isDark,
   const containerRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
 
+  // The panel height is stored in px. When the window shrinks, a stale panelH
+  // can exceed 60% of the new container and squeeze the key browser to zero —
+  // re-clamp on container resize, not only while dragging.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const clamp = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) setPanelH((prev) => Math.max(40, Math.min(prev, h * 0.6)));
+    };
+    clamp();
+    const ro = new ResizeObserver(clamp);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // The task button lives in App (outside this tree) but must sit above the
+  // bottom panel when it is open, so publish the panel height as a CSS var.
+  useEffect(() => {
+    document.documentElement.style.setProperty("--bottom-panel-h", `${panelOpen ? panelH : 40}px`);
+    return () => {
+      document.documentElement.style.removeProperty("--bottom-panel-h");
+    };
+  }, [panelOpen, panelH]);
+
   const startDrag = (e: React.MouseEvent) => {
     e.preventDefault();
     dragging.current = true;
@@ -105,7 +130,7 @@ export function Workspace({ target, connectionName, readonly, delimiter, isDark,
   return (
     <div
       ref={containerRef}
-      style={{ display: "flex", flexDirection: "column", height: "100vh" }}
+      style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
     >
       <div style={{ height: 36, display: "flex", alignItems: "center", gap: 8, padding: "0 12px", borderBottom: `1px solid ${borderColor}`, flexShrink: 0 }}>
         <Breadcrumb
@@ -206,7 +231,7 @@ export function Workspace({ target, connectionName, readonly, delimiter, isDark,
           />
         )}
         <div
-          style={{ height: 40, display: "flex", alignItems: "center", gap: 8, padding: "0 12px" }}
+          style={{ height: 40, flexShrink: 0, display: "flex", alignItems: "center", gap: 8, padding: "0 12px" }}
         >
           <Button
             size="small"

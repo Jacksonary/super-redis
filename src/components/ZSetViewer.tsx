@@ -4,6 +4,7 @@ import { SearchOutlined, EditOutlined, DeleteOutlined } from "@ant-design/icons"
 import { message, modal } from "../antd-app";
 import type { SelectedTarget, ZSetItem } from "../types";
 import { api } from "../api";
+import { useTableBodyHeight } from "../utils";
 import { TruncatedText } from "./TruncatedText";
 
 interface Props {
@@ -17,6 +18,7 @@ const PAGE = 300;
 
 export function ZSetViewer({ target, currentKey, refreshSignal, readonly = false }: Props) {
   const { connectionId: connId, db } = target;
+  const [fillRef, bodyH] = useTableBodyHeight();
   const [items, setItems] = useState<ZSetItem[]>([]);
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<number>(0);
@@ -142,6 +144,7 @@ export function ZSetViewer({ target, currentKey, refreshSignal, readonly = false
           onPressEnter={() => doSearch(search)}
         />
       </div>
+      <div ref={fillRef} style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Table<ZSetItem>
         size="small"
         rowKey="member"
@@ -167,8 +170,10 @@ export function ZSetViewer({ target, currentKey, refreshSignal, readonly = false
         dataSource={items}
         loading={loading}
         pagination={false}
-        scroll={{ y: "calc(100vh - 360px)" }}
+        scroll={{ y: bodyH }}
+        style={{ height: "100%" }}
       />
+      </div>
       <Modal
         className="modal-title-divider"
         open={editTarget !== null}
