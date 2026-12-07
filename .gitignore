@@ -20,3 +20,6 @@ Thumbs.db
 
 # Redis runtime persistence
 *.rdb
+
+# Python
+__pycache__/
