@@ -89,7 +89,7 @@
 
 ## 配置
 
-连接配置保存在系统应用数据目录；密码仅存于系统钥匙串：
+连接配置保存在系统应用数据目录。密码加密存储在 `config.json` 同级的 `secrets.enc` 中：macOS 的加密密钥保存在本机 `secrets.key` 文件（权限 0600）里，Windows 和 Linux 的加密密钥保存在系统凭据存储（Windows Credential Manager / Linux Secret Service）中。
 
 | 系统 | 路径 |
 |---|---|

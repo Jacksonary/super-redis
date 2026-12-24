@@ -623,8 +623,8 @@ export function Sidebar(props: Props) {
         );
       }
     } catch (e) {
-      // Nothing was written (save_config runs before any keyring delete), so the
-      // config and the keychain are untouched — let the user retry.
+      // Nothing was written (the config is saved before any credential cleanup),
+      // so the config and stored secrets are untouched — let the user retry.
       message.error(props.locale === "zh-CN" ? `删除失败: ${String(e)}` : `Delete group failed: ${String(e)}`);
     } finally {
       setGroupBusy(false);
@@ -1076,8 +1076,8 @@ export function Sidebar(props: Props) {
       >
         {confirmDeleteGroup
           ? props.locale === "zh-CN"
-            ? `将删除组「${confirmDeleteGroup.name}」及其下的全部 ${confirmDeleteGroup.count} 个连接，并清除它们在系统钥匙串中保存的密码。此操作不可撤销。`
-            : `This deletes the group "${confirmDeleteGroup.name}" and all ${confirmDeleteGroup.count} connection(s) in it, and clears their saved passwords from the OS keychain. This cannot be undone.`
+            ? `将删除组「${confirmDeleteGroup.name}」及其下的全部 ${confirmDeleteGroup.count} 个连接，并清除它们保存的密码。此操作不可撤销。`
+            : `This deletes the group "${confirmDeleteGroup.name}" and all ${confirmDeleteGroup.count} connection(s) in it, and clears their saved passwords. This cannot be undone.`
           : ""}
       </Modal>
 

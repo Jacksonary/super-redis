@@ -126,9 +126,10 @@ export function SettingsModal({ open, onClose, isDark, onThemeToggle, locale, se
           </Space>
         </Form.Item>
         <Text type="secondary" style={{ fontSize: 12 }}>
-          Passwords are encrypted on disk with a key held in the OS keyring. Export
-          writes them as plaintext — treat the file as a secret. Batch size and
-          interval apply to SCAN and DEL operations.
+          Passwords are encrypted on disk. On macOS the encryption key is kept in a
+          local file (mode 0600); on Windows/Linux it is kept in the OS credential
+          store. Export writes them as plaintext — treat the file as a secret. Batch
+          size and interval apply to SCAN and DEL operations.
         </Text>
       </Form>
 

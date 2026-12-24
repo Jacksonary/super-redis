@@ -29,8 +29,9 @@ fn config_lock() -> &'static Mutex<()> {
 
 // ─── Secret keys ─────────────────────────────────────────────────────────────
 //
-// Credentials live in `crate::secrets` (one encrypted file, one master key in
-// the OS keyring). Nothing here talks to the keyring directly.
+// Credentials live in `crate::secrets` (one encrypted file; the master key
+// lives in the OS keyring on Windows/Linux and in a local 0600 key file on
+// macOS). Nothing here talks to the credential backend directly.
 
 /// Secret keys, all keyed by connection id.
 fn acl_password_key(id: &str) -> String { format!("{id}:acl_password") }
@@ -40,7 +41,8 @@ fn ssh_password_key(id: &str) -> String { format!("{id}:ssh_password") }
 
 // ─── Config path ─────────────────────────────────────────────────────────────
 
-/// Directory holding `config.json`, `settings.json` and `secrets.enc`.
+/// Directory holding `config.json`, `settings.json`, `secrets.enc` and (on
+/// macOS) `secrets.key`.
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -128,7 +130,8 @@ fn read_config_file() -> ConfigFile {
 
 // In-memory cache of the config file exactly as it sits on disk — metadata
 // only, never secrets. Credentials are merged in on demand by `load_config`,
-// which is what keeps sidebar browsing and group edits off the keyring entirely.
+// which is what keeps sidebar browsing and group edits off the credential
+// store entirely.
 static CONFIG_CACHE: OnceLock<Mutex<Option<ConfigFile>>> = OnceLock::new();
 fn config_cache() -> &'static Mutex<Option<ConfigFile>> {
     CONFIG_CACHE.get_or_init(|| Mutex::new(None))
@@ -136,8 +139,8 @@ fn config_cache() -> &'static Mutex<Option<ConfigFile>> {
 
 /// Load the config WITHOUT credentials.
 ///
-/// Never touches the keyring, so it is the right entry point for anything that
-/// only needs names, groups, colors or ordering.
+/// Never touches stored credentials, so it is the right entry point for anything
+/// that only needs names, groups, colors or ordering.
 pub fn load_config_meta() -> Result<ConfigFile, String> {
     let _guard = config_lock().lock().unwrap();
     load_meta_locked()
@@ -159,7 +162,7 @@ fn load_meta_locked() -> Result<ConfigFile, String> {
     if assigned {
         write_config_file(&cfg)?;
     }
-    // Cheap, keyring-free: tells the lazy migration which legacy entries exist.
+    // Cheap, credential-free: tells the lazy migration which legacy entries exist.
     let ids: Vec<String> = cfg.connections.iter().filter_map(|c| c.id.clone()).collect();
     secrets::note_connection_ids(&ids);
     *config_cache().lock().unwrap() = Some(cfg.clone());
@@ -168,7 +171,8 @@ fn load_meta_locked() -> Result<ConfigFile, String> {
 
 /// Load the config WITH credentials merged in.
 ///
-/// Needs the master key, so it costs one keyring access per process. Use only
+/// Needs the master key, so it may touch the OS credential store once per
+/// process (Windows/Linux; macOS reads a local file). Use only
 /// where credentials are genuinely required (opening a session, the edit dialog,
 /// export, clone) — and note that saving a config loaded any other way would
 /// treat its blank secret fields as deletions.
@@ -212,7 +216,7 @@ pub fn save_config(cfg: &ConfigFile) -> Result<(), String> {
 ///
 /// Reads no secrets and writes none, so it never needs the master key. This is
 /// the path for renames, grouping, colors and ordering — operations that have no
-/// business asking the user to unlock their keychain.
+/// business asking the user to unlock their credential store.
 ///
 /// `cfg` MUST come from [`load_config_meta`]. Its secret fields are written back
 /// verbatim, which is a no-op for a metadata copy (they are whatever
@@ -740,7 +744,7 @@ pub fn invalidate_session_cache() {
 /// An empty `password` means "leave the stored one alone", so this is a no-op —
 /// and crucially never touches the master key — unless the user actually typed a
 /// new password or asked for the stored one to be cleared. That is what makes
-/// renaming a connection cost zero keychain access.
+/// renaming a connection cost zero credential-store access.
 ///
 /// Only the ACL password is exposed by the UI; TLS, sentinel and SSH secrets are
 /// left untouched for the same reason (an empty field is not a deletion).

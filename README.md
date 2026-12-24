@@ -89,7 +89,7 @@ Get installers from [GitHub Releases](https://github.com/Jacksonary/super-redis/
 
 ## Configuration
 
-Connections are saved to the system application data directory; passwords are stored only in the OS keyring:
+Connections are saved to the system application data directory. Passwords are encrypted at rest in `secrets.enc` next to `config.json`: on macOS the encryption key is kept in a local `secrets.key` file (mode 0600), while Windows and Linux keep it in the OS credential store (Windows Credential Manager / Linux Secret Service).
 
 | OS | Path |
 |---|---|

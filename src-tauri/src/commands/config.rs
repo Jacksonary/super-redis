@@ -2,8 +2,8 @@ use crate::redisclient;
 use crate::types::{Connection, ConnectionGroup};
 
 /// Return all saved connections with credentials MASKED — passwords are blanked
-/// and `acl.has_password` says whether one is stored. Costs no keychain access;
-/// use `reveal_connection_password` for the plaintext.
+/// and `acl.has_password` says whether one is stored. Costs no credential-store
+/// access; use `reveal_connection_password` for the plaintext.
 #[tauri::command]
 pub fn get_config() -> Result<Vec<Connection>, String> {
     redisclient::list_connections_masked()

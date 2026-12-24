@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// TLS configuration for a connection. Certificates are referenced by file path;
 /// the content never enters `config.json`. The key passphrase is sensitive and
-/// stored in the OS keyring.
+/// stored in the encrypted credential store.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlsConfig {
     #[serde(default)]
@@ -46,8 +46,8 @@ fn is_false(b: &bool) -> bool {
 /// The password is write-only across the IPC boundary. `get_config` blanks it and
 /// sets `has_password` instead, so the edit dialog can say "a password is stored"
 /// without anything being decrypted — which is what keeps renaming a connection
-/// free of keychain prompts. An empty `password` on the way in therefore means
-/// "leave the stored one alone"; `clear_password` is the explicit delete.
+/// free of credential-store access. An empty `password` on the way in therefore
+/// means "leave the stored one alone"; `clear_password` is the explicit delete.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AclConfig {
     #[serde(default)]
@@ -104,7 +104,7 @@ pub struct SentinelConfig {
     #[serde(default)]
     pub nodes: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub password: String, // sensitive → keyring
+    pub password: String, // sensitive → encrypted store
 }
 
 fn default_sentinel_master() -> String {
@@ -159,7 +159,7 @@ impl Default for SshConfig {
 // ─── Connection / Group / Settings ───────────────────────────────────────────
 
 /// One Redis connection entry. Non-sensitive fields live in `config.json`;
-/// passwords live in the OS keyring keyed by `id`.
+/// passwords live in the encrypted credential store keyed by `id`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Connection {
     #[serde(default)]

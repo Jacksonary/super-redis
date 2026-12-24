@@ -31,7 +31,7 @@ pub async fn list_connections() -> Result<Vec<ConnectionSummary>, String> {
 /// group's position is where its first member sits) both derive from it. The
 /// client sends the full id list in its final order after a drag; the server
 /// validates it is exactly the stored id set (a permutation only) and rewrites
-/// the array. Purely cosmetic — no keychain access, no session drops.
+/// the array. Purely cosmetic — no credential-store access, no session drops.
 #[tauri::command]
 pub async fn reorder_connections(
     ordered: Vec<crate::types::ConnectionOrdering>,

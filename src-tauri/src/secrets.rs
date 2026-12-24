@@ -1,30 +1,40 @@
 //! Credential storage.
 //!
-//! One AES-256-GCM master key lives in the OS keyring; every credential is held
-//! in a single encrypted file (`secrets.enc`) beside `config.json`.
+//! Every credential is held in a single AES-256-GCM encrypted file
+//! (`secrets.enc`) beside `config.json`. The master key's home depends on the
+//! platform:
 //!
-//! The previous layout gave each credential its own keyring entry. On macOS the
-//! `keyring` crate talks to the legacy file-based keychain, where every entry
-//! carries an ACL checked against the caller's code signature — so an unsigned
-//! or ad-hoc-signed build gets an authorization prompt *per entry, per access*,
-//! and "Always Allow" never sticks because the signature changes every build.
-//! Operations that never look at a password (renaming a group, drag-and-drop)
-//! were still paying that cost for every connection.
+//! * **macOS**: a 32-byte key file (`secrets.key`, mode 0600) in the same
+//!   directory. Builds are distributed unsigned, so macOS does not identify
+//!   them as the same application across launches and updates; the `keyring`
+//!   crate's legacy file-based keychain would re-prompt for authorization on
+//!   every access and "Always Allow" would never stick. An app-managed file
+//!   avoids the Keychain entirely.
+//! * **Windows / Linux**: the OS credential store (Windows Credential Manager,
+//!   Linux Secret Service), cached for the process lifetime. The keyring is
+//!   touched at most once per run, and only when a credential is genuinely
+//!   needed.
 //!
-//! With one entry, cached for the process lifetime, the keychain is touched at
-//! most once per run — and only when a credential is genuinely needed. This is
-//! the same shape as Chromium/Electron `safeStorage`.
+//! The previous per-credential keyring layout is migrated on Windows/Linux
+//! only; macOS never reads those legacy entries.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(not(target_os = "macos"))]
 use base64::Engine;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
+#[cfg(target_os = "macos")]
+use std::path::Path;
 
+#[cfg(not(target_os = "macos"))]
 const KEYRING_SERVICE: &str = "super-redis";
+#[cfg(not(target_os = "macos"))]
 const MASTER_KEY_ACCOUNT: &str = "master-key";
+#[cfg(target_os = "macos")]
+const MASTER_KEY_FILE: &str = "secrets.key";
 const KEY_LEN: usize = 32;
 
 /// Credential key (`{connection_id}:{field}`) → plaintext secret.
@@ -37,11 +47,38 @@ fn master_key_cell() -> &'static Mutex<Option<[u8; KEY_LEN]>> {
     MASTER_KEY.get_or_init(|| Mutex::new(None))
 }
 
+/// Whether this build keeps the master key in the OS credential store.
+/// Asserted by the unit tests; production code branches on `cfg` directly.
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(test), allow(dead_code))]
+const fn uses_os_keyring() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(test), allow(dead_code))]
+const fn uses_os_keyring() -> bool {
+    true
+}
+
+/// The master key, generated and persisted on first use, then cached for the
+/// process lifetime.
+#[cfg(target_os = "macos")]
+fn master_key() -> Result<[u8; KEY_LEN], String> {
+    let mut cell = master_key_cell().lock().unwrap();
+    if let Some(k) = *cell {
+        return Ok(k);
+    }
+    let key = load_or_create_key_file(&master_key_path())?;
+    *cell = Some(key);
+    Ok(key)
+}
+
 /// The master key, generated and persisted on first use.
 ///
-/// This is the only place in the app that touches the OS keyring, and the value
-/// is cached for the process lifetime, so a macOS build shows at most one
-/// authorization prompt per run.
+/// This is the only place on Windows/Linux that touches the OS keyring, and the
+/// value is cached for the process lifetime.
+#[cfg(not(target_os = "macos"))]
 fn master_key() -> Result<[u8; KEY_LEN], String> {
     let mut cell = master_key_cell().lock().unwrap();
     if let Some(k) = *cell {
@@ -52,8 +89,8 @@ fn master_key() -> Result<[u8; KEY_LEN], String> {
     let key = match entry.get_password() {
         Ok(encoded) => decode_key(&encoded)?,
         // Only a genuinely absent entry may mint a new key. Any other error
-        // (notably the user dismissing the macOS prompt) must propagate:
-        // overwriting the key here would strand every stored credential.
+        // must propagate: overwriting the key here would strand every stored
+        // credential.
         Err(keyring::Error::NoEntry) => {
             let mut k = [0u8; KEY_LEN];
             SystemRandom::new()
@@ -70,6 +107,87 @@ fn master_key() -> Result<[u8; KEY_LEN], String> {
     Ok(key)
 }
 
+#[cfg(target_os = "macos")]
+fn master_key_path() -> PathBuf {
+    crate::redisclient::config_dir().join(MASTER_KEY_FILE)
+}
+
+/// Read the 32-byte master key from `path`, generating it on first use.
+///
+/// A file of the wrong length is reported instead of being overwritten:
+/// replacing it would strand every credential already encrypted in
+/// `secrets.enc`.
+#[cfg(target_os = "macos")]
+fn load_or_create_key_file(path: &Path) -> Result<[u8; KEY_LEN], String> {
+    match std::fs::read(path) {
+        Ok(bytes) => parse_key_file(&bytes, path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut key = [0u8; KEY_LEN];
+            SystemRandom::new()
+                .fill(&mut key)
+                .map_err(|_| "failed to generate master key".to_string())?;
+            write_private_file(path, &key)?;
+            Ok(key)
+        }
+        Err(e) => Err(format!(
+            "Failed to read master key file {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn parse_key_file(bytes: &[u8], path: &Path) -> Result<[u8; KEY_LEN], String> {
+    bytes.try_into().map_err(|_| {
+        format!(
+            "Master key file {} is corrupt: expected {KEY_LEN} bytes, found {}",
+            path.display(),
+            bytes.len()
+        )
+    })
+}
+
+/// Write `bytes` to `path` with owner-only permissions (0600), atomically via a
+/// temporary file in the same directory.
+#[cfg(target_os = "macos")]
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid file path: {}", path.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "secrets.tmp".to_string());
+    let tmp = parent.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4()));
+
+    let write = || -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed to replace {}: {e}", path.display())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn decode_key(encoded: &str) -> Result<[u8; KEY_LEN], String> {
     let raw = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
@@ -156,8 +274,8 @@ fn index_cell() -> &'static Mutex<Option<Vec<String>>> {
 /// The key names present in `secrets.enc` — names only, never values.
 ///
 /// This exists so the UI can say "a password is stored" without decrypting
-/// anything, which is what keeps opening the edit dialog free of keychain
-/// prompts. Holding only key names, it is safe to keep in plaintext.
+/// anything, which is what keeps opening the edit dialog free of credential
+/// store access. Holding only key names, it is safe to keep in plaintext.
 pub fn index() -> Vec<String> {
     if let Some(v) = index_cell().lock().unwrap().as_ref() {
         return v.clone();
@@ -227,9 +345,9 @@ pub fn set_one(key: &str, value: Option<&str>) -> Result<(), String> {
 
 /// Persist the full credential set, skipping the write when nothing changed.
 ///
-/// The comparison is against the in-memory copy, never against the keychain —
-/// checking by reading the stored value back is what made the old code prompt
-/// even when it had nothing to save.
+/// The comparison is against the in-memory copy, never against the stored
+/// value — checking by reading the stored value back is what made the old code
+/// prompt even when it had nothing to save.
 pub fn save_all(map: SecretMap) -> Result<(), String> {
     if secrets_cell().lock().unwrap().as_ref() == Some(&map) {
         return Ok(());
@@ -240,11 +358,16 @@ pub fn save_all(map: SecretMap) -> Result<(), String> {
         seal(&master_key()?, &plain)?
     };
     let path = secrets_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config dir: {e}"))?;
+    #[cfg(target_os = "macos")]
+    write_private_file(&path, &blob)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config dir: {e}"))?;
+        }
+        std::fs::write(&path, &blob).map_err(|e| format!("Failed to write secrets: {e}"))?;
     }
-    std::fs::write(&path, &blob).map_err(|e| format!("Failed to write secrets: {e}"))?;
     write_index(&map);
     *secrets_cell().lock().unwrap() = Some(map);
     Ok(())
@@ -275,20 +398,34 @@ pub fn owner_id(key: &str) -> &str {
 
 // ─── Migration off the legacy per-secret keyring layout ──────────────────────
 
+/// macOS has no legacy keyring layout to migrate: credentials live only in
+/// `secrets.enc`, so this is a no-op and never touches the Keychain.
+#[cfg(target_os = "macos")]
+pub fn note_connection_ids(_ids: &[String]) {}
+
+#[cfg(target_os = "macos")]
+fn migrate_legacy() -> Result<(), String> {
+    Ok(())
+}
+
 /// Connection ids observed in `config.json`. Recorded during a metadata load
 /// (which must not touch the keyring) so the migration below — which runs
 /// lazily, the first time a credential is actually needed — knows which legacy
 /// entries to look for. The `keyring` crate cannot enumerate entries.
+#[cfg(not(target_os = "macos"))]
 static LEGACY_IDS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+#[cfg(not(target_os = "macos"))]
 fn legacy_ids() -> &'static Mutex<Vec<String>> {
     LEGACY_IDS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// Cheap; does not touch the keyring.
+#[cfg(not(target_os = "macos"))]
 pub fn note_connection_ids(ids: &[String]) {
     *legacy_ids().lock().unwrap() = ids.to_vec();
 }
 
+#[cfg(not(target_os = "macos"))]
 const LEGACY_FIELDS: [&str; 4] = [
     "acl_password",
     "tls_passphrase",
@@ -296,18 +433,19 @@ const LEGACY_FIELDS: [&str; 4] = [
     "ssh_password",
 ];
 
+#[cfg(not(target_os = "macos"))]
 static MIGRATED: OnceLock<Mutex<bool>> = OnceLock::new();
 
 /// Move credentials from the old one-entry-per-secret layout into `secrets.enc`.
 ///
 /// Runs at most once per process, and only when `secrets.enc` is absent and
-/// there is something to migrate. This is the one unavoidable burst of macOS
-/// prompts: reading each legacy entry needs its own ACL grant. Afterwards the
-/// keychain is touched at most once per run.
+/// there is something to migrate. Reading each legacy entry needs its own
+/// keyring grant; afterwards the keyring is touched at most once per run.
 ///
 /// Best-effort by design — an entry that fails to read (for instance because the
 /// user dismissed its prompt) is left in place rather than dropped, so nothing
 /// is lost and the next run can pick it up.
+#[cfg(not(target_os = "macos"))]
 fn migrate_legacy() -> Result<(), String> {
     let mut done = MIGRATED.get_or_init(|| Mutex::new(false)).lock().unwrap();
     if *done {
@@ -321,12 +459,11 @@ fn migrate_legacy() -> Result<(), String> {
     let ids = legacy_ids().lock().unwrap().clone();
     if ids.is_empty() {
         // Fresh install: nothing to migrate, and no reason to mint a master key
-        // yet. Leaving the file absent keeps startup free of keychain access.
+        // yet. Leaving the file absent keeps startup free of keyring access.
         return Ok(());
     }
 
     let mut map = SecretMap::new();
-    let mut recovered: Vec<String> = Vec::new();
     for id in &ids {
         for field in LEGACY_FIELDS {
             let key = format!("{id}:{field}");
@@ -337,7 +474,6 @@ fn migrate_legacy() -> Result<(), String> {
             match entry.get_password() {
                 Ok(v) if !v.is_empty() => {
                     map.insert(key.clone(), v);
-                    recovered.push(key);
                 }
                 _ => {}
             }
@@ -347,11 +483,10 @@ fn migrate_legacy() -> Result<(), String> {
     if map.is_empty() {
         return Ok(());
     }
-    // The legacy entries are deliberately left in place. Deleting a keychain item
+    // The legacy entries are deliberately left in place. Deleting a keyring item
     // needs its own authorization prompt, so cleaning up would double the
     // migration's prompt count to tidy data that is already inert — nothing reads
     // those entries again. They can be removed by hand in Keychain Access.
-    let _ = recovered;
     save_all(map)
 }
 
@@ -399,16 +534,103 @@ mod tests {
         assert!(unseal(&key(), b"").is_err());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn master_key_encoding_roundtrips() {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key());
         assert_eq!(decode_key(&encoded).unwrap(), key());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn short_master_key_is_rejected() {
         let encoded = base64::engine::general_purpose::STANDARD.encode([1u8; 16]);
         assert!(decode_key(&encoded).is_err());
+    }
+
+    #[test]
+    fn platform_backend_matches_target() {
+        // macOS must never touch the OS keyring; Windows/Linux keep using it.
+        assert_eq!(uses_os_keyring(), !cfg!(target_os = "macos"));
+    }
+
+    #[cfg(target_os = "macos")]
+    struct TempDir(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("super-redis-test-{tag}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_key_file_is_created_once_and_read_back() {
+        let dir = TempDir::new("key-roundtrip");
+        let path = dir.path().join(MASTER_KEY_FILE);
+
+        let first = load_or_create_key_file(&path).unwrap();
+        assert_eq!(first.len(), KEY_LEN);
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+
+        let second = load_or_create_key_file(&path).unwrap();
+        assert_eq!(second, first);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_key_file_has_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("key-perms");
+        let path = dir.path().join(MASTER_KEY_FILE);
+        load_or_create_key_file(&path).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_corrupt_key_file_is_reported_without_overwriting() {
+        let dir = TempDir::new("key-corrupt");
+        let path = dir.path().join(MASTER_KEY_FILE);
+
+        for bad in [
+            &[][..],
+            &[1u8; 16][..],
+            &[2u8; KEY_LEN - 1][..],
+            &[3u8; KEY_LEN + 1][..],
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let err = load_or_create_key_file(&path).unwrap_err();
+            assert!(err.contains("corrupt"), "unexpected error: {err}");
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_legacy_migration_is_a_no_op() {
+        // No keyring access is possible here: the macOS migration has no keyring
+        // code path at all, and noting ids is a no-op.
+        note_connection_ids(&["legacy-connection".to_string()]);
+        assert!(migrate_legacy().is_ok());
     }
 
     #[test]
